@@ -33,17 +33,18 @@ const (
 	apiCreateDatasetV2  = "/de2api/datasetTree/save"
 	apiGetDatasetDetail = "/de2api/datasetTree/details/%s"
 
-	apiPanelTreeV2       = "/de2api/dataVisualization/tree"
-	apiPanelCopyV2       = "/de2api/dataVisualization/copy"
-	apiPanelDetailsV2    = "/de2api/dataVisualization/findById"
-	apiPanelGetDataV2    = "/de2api/chartData/getData"
-	apiPanelSaveCanvasV2 = "/de2api/dataVisualization/saveCanvas"
-	apiPanelCopyDetails  = "/de2api/dataVisualization/findCopyResource/%s/%s"
-	apiPanelLinkSwitch   = "/de2api/share/switcher/%s"
-	apiPanelLinkDetail   = "/de2api/share/detail/%s"
-	apiPanelLinkEdit     = "/de2api/share/editUuid"
-	apiUpdatePanelName   = "/de2api/dataVisualization/updateBase"
-	apiDeletePanelDir    = "/de2api/dataVisualization/deleteLogic/%s/%s"
+	apiPanelTreeV2         = "/de2api/dataVisualization/tree"
+	apiPanelCopyV2         = "/de2api/dataVisualization/copy"
+	apiPanelDetailsV2      = "/de2api/dataVisualization/findById"
+	apiPanelGetDataV2      = "/de2api/chartData/getData"
+	apiPanelSaveCanvasV2   = "/de2api/dataVisualization/saveCanvas"
+	apiPanelCopyDetails    = "/de2api/dataVisualization/findCopyResource/%s/%s"
+	apiPanelLinkSwitch     = "/de2api/share/switcher/%s"
+	apiPanelLinkDetail     = "/de2api/share/detail/%s"
+	apiPanelLinkEdit       = "/de2api/share/editUuid"
+	apiUpdatePanelName     = "/de2api/dataVisualization/updateBase"
+	apiUpdatePublishStatus = "/de2api/dataVisualization/updatePublishStatus"
+	apiDeletePanelDir      = "/de2api/dataVisualization/deleteLogic/%s/%s"
 
 	apiOrgTree = "/de2api/org/page/tree"
 	apiOrgMake = "/de2api/org/page/create"
@@ -248,6 +249,57 @@ func decodeString(raw json.RawMessage) (string, error) {
 		return n.String(), nil
 	}
 	return "", fmt.Errorf("cannot decode string from %s", string(raw))
+}
+
+func isSuccessCode(code string) bool {
+	code = strings.TrimSpace(code)
+	return code == "" || code == "0" || code == "200" || strings.EqualFold(code, "null")
+}
+
+func (c *DataEaseClient) PostJSONExpectOK(path string, body any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+
+	url := c.baseURL + path
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+
+	signature, token, err := c.signatureAndToken()
+	if err != nil {
+		return err
+	}
+
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept-Language", "zh-CN")
+	req.Header.Set("accessKey", c.accessKey)
+	req.Header.Set("signature", signature)
+	req.Header.Set("x-de-ask-token", token)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return err
+	}
+
+	var env apiEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil
+	}
+	code := fmt.Sprint(env.Code)
+	if isSuccessCode(code) {
+		return nil
+	}
+	return fmt.Errorf("api request failed path=%s raw=%s", path, string(raw))
 }
 
 type DataSourceAdapter struct {
@@ -592,6 +644,10 @@ func (a *PanelAdapter) EditLink(req service.EditPanelUuidRequest) error {
 func (a *PanelAdapter) UpdatePanelName(req service.UpdatePanelNameRequest) error {
 	_, err := a.api.PostJSON(apiUpdatePanelName, req)
 	return err
+}
+
+func (a *PanelAdapter) UpdatePublishStatus(req service.UpdatePublishStatusRequest) error {
+	return a.api.PostJSONExpectOK(apiUpdatePublishStatus, req)
 }
 
 func (a *PanelAdapter) DeletePanelFolder(folderID, busiFlag string) error {

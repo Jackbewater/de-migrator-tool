@@ -1059,6 +1059,10 @@ func (s *CopyV2ResourceService) createResource(resource *ResourceTreeModelV2, so
 				if err := s.syncPanelStatusBySQL(sID, publishedPanelStatus); err != nil {
 					return err
 				}
+				publishReq := UpdatePublishStatusRequest{ID: sID, Name: resource.Name, Status: publishedPanelStatus, Type: resType}
+				if err := s.Panel.UpdatePublishStatus(publishReq); err != nil {
+					return err
+				}
 			}
 		}
 	} else {
@@ -1827,6 +1831,7 @@ type PanelService interface {
 	GetLinkDetails(panelID string) (*PanelLinkModel, error)
 	EditLink(req EditPanelUuidRequest) error
 	UpdatePanelName(req UpdatePanelNameRequest) error
+	UpdatePublishStatus(req UpdatePublishStatusRequest) error
 	DeletePanelFolder(folderID, busiFlag string) error
 }
 
@@ -1987,6 +1992,13 @@ type UpdatePanelNameRequest struct {
 	Name     string `json:"name"`
 	Type     string `json:"type"`
 	ID       string `json:"id"`
+}
+
+type UpdatePublishStatusRequest struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status int    `json:"status"`
+	Type   string `json:"type"`
 }
 
 type PanelLinkModel struct {
