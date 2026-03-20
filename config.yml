@@ -4,9 +4,10 @@ access_key_v2: "iIVS5ehobR9qq28p"
 secret_key_v2: "xV5Ohu25DGhrr3FK"
 
 # 资源配置
-resource_name: "tool"
-move_resource_type: "resource"
-busi_flag: "dataV"
+resource_name: "顾千茜"
+move_resource_type: "folder"
+# resource
+busi_flag: "dashboard"
 
 # 源组织和目标组织映射
 move_info:

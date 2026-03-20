@@ -9,12 +9,15 @@ import (
 	"math/rand"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"gopkg.in/yaml.v3"
 )
+
+const publishedPanelStatus = 1
 
 type CopyV2ResourceService struct {
 	DataSource DataSourceService
@@ -320,6 +323,10 @@ func (s *CopyV2ResourceService) StartCopy(ctx context.Context) error {
 				}
 			}
 
+			if err := s.ensurePanelFolderTree(resourceNode, sourcePanels, targetPanels, targetOrgID, panelIdMap); err != nil {
+				return err
+			}
+
 			logger.Printf("copy: folder panel count=%d", len(panelList))
 
 			for _, r := range panelList {
@@ -467,7 +474,14 @@ func (s *CopyV2ResourceService) copyOnePanel(panelID, busiFlag string,
 
 	buildSourceTargetTreeMap(targetDatasourceTree, datasourceTree, &datasourcePairs, "datasource", moveInfo)
 	buildSourceTargetTreeMap(targetDatasetTree, datasetTree, &datasetPairs, "dataset", moveInfo)
-	buildSourceTargetTreeMap(targetPanelTree, panelTree, &panelPairs, busiFlag, moveInfo)
+	if moveResourceType == "folder" {
+		panelPairs, err = buildFolderPanelPairs(panelID, sourcePanels, targetPanelTree, panelIdMap, busiFlag, moveInfo)
+		if err != nil {
+			return err
+		}
+	} else {
+		buildSourceTargetTreeMap(targetPanelTree, panelTree, &panelPairs, busiFlag, moveInfo)
+	}
 	s.logger().Printf("copy: panel=%s treePairs datasource=%d dataset=%d panel=%d", panelID, len(datasourcePairs), len(datasetPairs), len(panelPairs))
 
 	if err := s.createResourcePairs(datasourcePairs, "datasource", sourceOrgID, targetOrgID,
@@ -625,6 +639,27 @@ func (s *CopyV2ResourceService) ensureOrCreatePanelFolder(parentID, name, source
 		}
 	}
 
+	if s.DB != nil {
+		existingID, err := s.findExistingPanelFolderID(targetOrgID, parentID, name)
+		if err != nil {
+			return nil, err
+		}
+		if existingID != "" {
+			folder := &ResourceTreeModelV2{
+				ID:       existingID,
+				Name:     name,
+				Leaf:     false,
+				Children: []*ResourceTreeModelV2{},
+				ParentID: parentID,
+			}
+			targetChildrenIndex[parentID] = append(targetChildrenIndex[parentID], folder)
+			if _, ok := targetChildrenIndex[existingID]; !ok {
+				targetChildrenIndex[existingID] = []*ResourceTreeModelV2{}
+			}
+			return folder, nil
+		}
+	}
+
 	newID, err := s.createPanelFolderWithFallback(sourceID, name, parentID, targetOrgID)
 	if err != nil {
 		return nil, err
@@ -749,6 +784,14 @@ func (s *CopyV2ResourceService) createResource(resource *ResourceTreeModelV2, so
 						} else {
 							return err
 						}
+					} else if isMissingExcelDatasourceFileError(err) && s.DB != nil {
+						cloneID, cloneErr := s.cloneDatasourceBySQL(resource.SourceID, resource.Name, resource.ParentID, targetOrgID)
+						if cloneErr != nil {
+							return fmt.Errorf("create datasource failed because excel file is missing: %v; sql clone fallback failed: %w", err, cloneErr)
+						}
+						datasourceIdMap[resource.SourceID] = cloneID
+						resource.ID = cloneID
+						s.logger().Printf("copy: datasource cloned by sql source=%s target=%s name=%s", resource.SourceID, resource.ID, resource.Name)
 					} else {
 						return err
 					}
@@ -844,28 +887,39 @@ func (s *CopyV2ResourceService) createResource(resource *ResourceTreeModelV2, so
 
 				dataset, err := s.DataSet.CreateDataset(requestStr)
 				if err != nil {
-					return err
-				}
-
-				allFieldsCreated := dataset.AllFields
-				for _, tableField := range allFieldsCreated {
-					if tableField.GetString("datasourceId") == "" {
-						for k, v := range datasetFieldIdMap {
-							if v == tableField.GetString("id") {
-								for _, originalField := range allFields {
-									if originalField.GetString("id") == k {
-										datasetFieldNameMap[originalField.GetString("dataeaseName")] = tableField.GetString("dataeaseName")
-										break
+					if s.DB != nil && isDatasetCreateSQLError(err) {
+						s.logger().Printf("copy: dataset api create failed, try sql clone source=%s name=%s err=%v", resource.SourceID, resource.Name, err)
+						datasetID, cloneErr := s.cloneDatasetBySQL(resource.SourceID, resource.Name, resource.ParentID, targetOrgID, datasourceIdMap, datasetTableIdMap, datasetFieldIdMap)
+						if cloneErr != nil {
+							return fmt.Errorf("create dataset api failed: %v; sql clone fallback failed: %w", err, cloneErr)
+						}
+						datasetGroupIdMap[resource.SourceID] = datasetID
+						resource.ID = datasetID
+						s.logger().Printf("copy: dataset cloned by sql source=%s target=%s name=%s fields=%d", resource.SourceID, resource.ID, resource.Name, len(datasetFieldIdMap))
+					} else {
+						return err
+					}
+				} else {
+					allFieldsCreated := dataset.AllFields
+					for _, tableField := range allFieldsCreated {
+						if tableField.GetString("datasourceId") == "" {
+							for k, v := range datasetFieldIdMap {
+								if v == tableField.GetString("id") {
+									for _, originalField := range allFields {
+										if originalField.GetString("id") == k {
+											datasetFieldNameMap[originalField.GetString("dataeaseName")] = tableField.GetString("dataeaseName")
+											break
+										}
 									}
 								}
 							}
 						}
 					}
-				}
 
-				datasetGroupIdMap[resource.SourceID] = dataset.ID
-				resource.ID = dataset.ID
-				s.logger().Printf("copy: dataset created source=%s target=%s name=%s fields=%d", resource.SourceID, resource.ID, resource.Name, len(datasetFieldIdMap))
+					datasetGroupIdMap[resource.SourceID] = dataset.ID
+					resource.ID = dataset.ID
+					s.logger().Printf("copy: dataset created source=%s target=%s name=%s fields=%d", resource.SourceID, resource.ID, resource.Name, len(datasetFieldIdMap))
+				}
 			} else {
 				if err := s.User.SwitchOrg(sourceOrgID); err != nil {
 					return err
@@ -897,6 +951,7 @@ func (s *CopyV2ResourceService) createResource(resource *ResourceTreeModelV2, so
 				if panelDetails != nil {
 					saveCanvasReq.Pid = panelDetails.Pid
 				}
+				saveCanvasReq.Status = publishedPanelStatus
 
 				savePayload, err := json.Marshal(saveCanvasReq)
 				if err != nil {
@@ -951,24 +1006,12 @@ func (s *CopyV2ResourceService) createResource(resource *ResourceTreeModelV2, so
 				}
 
 				updateDataVisSQL := "update data_visualization_info set pid = '%s' , org_id = '%s' where id = '%s'"
-				selectRootPathSQL := "select root_path as rootPath from per_busi_resource where id = '%s'"
 
 				logger := s.logger()
 				logger.Printf("copy: update db start panel=%s", sID)
-				rootPathModels, err := s.DB.QueryRootPath(fmt.Sprintf(selectRootPathSQL, sID))
+				rootPath, err := s.buildRootPathByParent(resource.ParentID)
 				if err != nil {
 					return err
-				}
-
-				var rootPath string
-				if len(rootPathModels) > 0 {
-					rootPath = rootPathModels[0].RootPath
-					for k, v := range panelIdMap {
-						rootPath, err = javaRegexReplaceAll(rootPath, k, v)
-						if err != nil {
-							return err
-						}
-					}
 				}
 
 				if rootPath == "" {
@@ -1011,6 +1054,9 @@ func (s *CopyV2ResourceService) createResource(resource *ResourceTreeModelV2, so
 					return err
 				}
 				if err := s.syncPanelNameBySQL(sID, resource.Name); err != nil {
+					return err
+				}
+				if err := s.syncPanelStatusBySQL(sID, publishedPanelStatus); err != nil {
 					return err
 				}
 			}
@@ -1349,6 +1395,171 @@ func (s *CopyV2ResourceService) cloneDatasourceBySQL(sourceID, targetName, targe
 	return newID, nil
 }
 
+func (s *CopyV2ResourceService) cloneDatasetBySQL(sourceID, targetName, targetPid, targetOrgID string,
+	datasourceIdMap, datasetTableIdMap, datasetFieldIdMap map[string]string) (string, error) {
+	if s.DB == nil {
+		return "", errors.New("db executor is nil")
+	}
+
+	targetPid = normalizePID(targetPid)
+	snowFlake := NewSnowFlake(1, 1)
+	newDatasetID := fmt.Sprint(snowFlake.NextID())
+	now := time.Now().UnixMilli()
+	escapedName := escapeSQLString(targetName)
+
+	tableRows, err := s.DB.QueryString(fmt.Sprintf(
+		"select id as value from core_dataset_table where dataset_group_id = '%s' order by id",
+		escapeSQLString(sourceID),
+	))
+	if err != nil {
+		return "", err
+	}
+	if len(tableRows) == 0 {
+		return "", fmt.Errorf("source dataset tables not found source=%s", sourceID)
+	}
+
+	fieldRows, err := s.DB.QueryString(fmt.Sprintf(
+		"select id as value from core_dataset_table_field where dataset_group_id = '%s' order by id",
+		escapeSQLString(sourceID),
+	))
+	if err != nil {
+		return "", err
+	}
+	if len(fieldRows) == 0 {
+		return "", fmt.Errorf("source dataset fields not found source=%s", sourceID)
+	}
+
+	tableIDMap := map[string]string{}
+	for _, row := range tableRows {
+		sourceTableID := strings.TrimSpace(row.Value)
+		if sourceTableID == "" {
+			continue
+		}
+		targetTableID := strings.TrimSpace(datasetTableIdMap[sourceTableID])
+		if targetTableID == "" {
+			targetTableID = fmt.Sprint(snowFlake.NextID())
+			datasetTableIdMap[sourceTableID] = targetTableID
+		}
+		tableIDMap[sourceTableID] = targetTableID
+	}
+
+	fieldIDMap := map[string]string{}
+	for _, row := range fieldRows {
+		sourceFieldID := strings.TrimSpace(row.Value)
+		if sourceFieldID == "" {
+			continue
+		}
+		targetFieldID := strings.TrimSpace(datasetFieldIdMap[sourceFieldID])
+		if targetFieldID == "" {
+			targetFieldID = fmt.Sprint(snowFlake.NextID())
+			datasetFieldIdMap[sourceFieldID] = targetFieldID
+		}
+		fieldIDMap[sourceFieldID] = targetFieldID
+	}
+
+	textReplacements := map[string]string{sourceID: newDatasetID}
+	for k, v := range datasourceIdMap {
+		textReplacements[k] = v
+	}
+	for k, v := range tableIDMap {
+		textReplacements[k] = v
+	}
+	for k, v := range fieldIDMap {
+		textReplacements[k] = v
+	}
+
+	insertGroupSQL := fmt.Sprintf(
+		"insert into core_dataset_group (id,name,pid,level,node_type,type,mode,info,create_by,create_time,qrtz_instance,sync_status,update_by,last_update_time,union_sql,is_cross) "+
+			"select '%s','%s','%s',level,node_type,type,mode,%s,create_by,%d,qrtz_instance,sync_status,update_by,last_update_time,%s,is_cross "+
+			"from core_dataset_group where id = '%s'",
+		newDatasetID,
+		escapedName,
+		escapeSQLString(targetPid),
+		buildReplaceExpr("info", textReplacements),
+		now,
+		buildReplaceExpr("union_sql", textReplacements),
+		escapeSQLString(sourceID),
+	)
+	affected, err := s.DB.Update(insertGroupSQL)
+	if err != nil {
+		return "", err
+	}
+	if affected != 1 {
+		return "", fmt.Errorf("clone core_dataset_group affected rows=%d source=%s", affected, sourceID)
+	}
+
+	rootPath, err := s.buildRootPathByParent(targetPid)
+	if err != nil {
+		return "", err
+	}
+
+	rootPathValue := "null"
+	if rootPath != "" {
+		rootPathValue = fmt.Sprintf("'%s'", escapeSQLString(rootPath))
+	}
+
+	insertPermSQL := fmt.Sprintf(
+		"insert into per_busi_resource (id,name,rt_id,org_id,pid,root_path,leaf,extra_flag,extra_flag1,create_time,creator) "+
+			"select '%s','%s',rt_id,'%s','%s',%s,leaf,extra_flag,extra_flag1,%d,creator "+
+			"from per_busi_resource where id = '%s'",
+		newDatasetID, escapedName, targetOrgID, targetPid, rootPathValue, now, escapeSQLString(sourceID),
+	)
+	affected, err = s.DB.Update(insertPermSQL)
+	if err != nil {
+		return "", err
+	}
+	if affected != 1 {
+		return "", fmt.Errorf("clone per_busi_resource(dataset) affected rows=%d source=%s", affected, sourceID)
+	}
+
+	datasourceExpr := buildCaseExpr("datasource_id", datasourceIdMap)
+	for sourceTableID, targetTableID := range tableIDMap {
+		insertTableSQL := fmt.Sprintf(
+			"insert into core_dataset_table (id,name,table_name,datasource_id,dataset_group_id,type,info,sql_variable_details) "+
+				"select '%s',name,table_name,%s,'%s',type,%s,%s "+
+				"from core_dataset_table where id = '%s'",
+			targetTableID,
+			datasourceExpr,
+			newDatasetID,
+			buildReplaceExpr("info", textReplacements),
+			buildReplaceExpr("sql_variable_details", textReplacements),
+			escapeSQLString(sourceTableID),
+		)
+		affected, err = s.DB.Update(insertTableSQL)
+		if err != nil {
+			return "", err
+		}
+		if affected != 1 {
+			return "", fmt.Errorf("clone core_dataset_table affected rows=%d sourceTable=%s", affected, sourceTableID)
+		}
+	}
+
+	datasetTableExpr := buildCaseExpr("dataset_table_id", tableIDMap)
+	for sourceFieldID, targetFieldID := range fieldIDMap {
+		insertFieldSQL := fmt.Sprintf(
+			"insert into core_dataset_table_field (id,datasource_id,dataset_table_id,dataset_group_id,chart_id,origin_name,name,description,dataease_name,field_short_name,group_list,other_group,group_type,type,size,de_type,de_extract_type,ext_field,checked,column_index,last_sync_time,accuracy,date_format,date_format_type,params,order_checked) "+
+				"select '%s',%s,%s,'%s',chart_id,%s,name,description,dataease_name,field_short_name,group_list,other_group,group_type,type,size,de_type,de_extract_type,ext_field,checked,column_index,last_sync_time,accuracy,date_format,date_format_type,%s,order_checked "+
+				"from core_dataset_table_field where id = '%s'",
+			targetFieldID,
+			datasourceExpr,
+			datasetTableExpr,
+			newDatasetID,
+			buildReplaceExpr("origin_name", textReplacements),
+			buildReplaceExpr("params", textReplacements),
+			escapeSQLString(sourceFieldID),
+		)
+		affected, err = s.DB.Update(insertFieldSQL)
+		if err != nil {
+			return "", err
+		}
+		if affected != 1 {
+			return "", fmt.Errorf("clone core_dataset_table_field affected rows=%d sourceField=%s", affected, sourceFieldID)
+		}
+	}
+
+	return newDatasetID, nil
+}
+
 func (s *CopyV2ResourceService) findExistingDatasourceID(targetOrgID, targetPid, targetName string) (string, error) {
 	if s.DB == nil {
 		return "", errors.New("db executor is nil")
@@ -1361,6 +1572,33 @@ func (s *CopyV2ResourceService) findExistingDatasourceID(targetOrgID, targetPid,
 			"join per_busi_resource p on p.id = d.id "+
 			"where p.org_id = '%s' and d.pid = '%s' and d.name = '%s' "+
 			"order by d.create_time desc, d.id desc limit 1",
+		escapeSQLString(targetOrgID),
+		escapeSQLString(targetPid),
+		escapeSQLString(targetName),
+	)
+
+	rows, err := s.DB.QueryString(query)
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return "", nil
+	}
+	return strings.TrimSpace(rows[0].Value), nil
+}
+
+func (s *CopyV2ResourceService) findExistingPanelFolderID(targetOrgID, targetPid, targetName string) (string, error) {
+	if s.DB == nil {
+		return "", errors.New("db executor is nil")
+	}
+
+	targetPid = normalizePID(targetPid)
+	query := fmt.Sprintf(
+		"select d.id "+
+			"from data_visualization_info d "+
+			"join per_busi_resource p on p.id = d.id "+
+			"where p.org_id = '%s' and d.pid = '%s' and d.name = '%s' and d.node_type = 'folder' "+
+			"order by d.id desc limit 1",
 		escapeSQLString(targetOrgID),
 		escapeSQLString(targetPid),
 		escapeSQLString(targetName),
@@ -1471,6 +1709,81 @@ func (s *CopyV2ResourceService) syncPanelNameBySQL(panelID, targetName string) e
 	}
 
 	return nil
+}
+
+func (s *CopyV2ResourceService) syncPanelStatusBySQL(panelID string, status int) error {
+	if s.DB == nil {
+		return errors.New("db executor is nil")
+	}
+
+	updatePanelSQL := fmt.Sprintf("update data_visualization_info set status = %d where id = '%s'", status, panelID)
+	affected, err := s.DB.Update(updatePanelSQL)
+	if err != nil {
+		return err
+	}
+	if affected > 1 {
+		return fmt.Errorf("sync data_visualization_info status affected rows=%d panel=%s", affected, panelID)
+	}
+
+	return nil
+}
+
+func buildReplaceExpr(column string, replacements map[string]string) string {
+	expr := column
+	for _, key := range sortedReplacementKeys(replacements) {
+		expr = fmt.Sprintf("replace(%s, '%s', '%s')", expr, escapeSQLString(key), escapeSQLString(replacements[key]))
+	}
+	return expr
+}
+
+func buildCaseExpr(column string, replacements map[string]string) string {
+	if len(replacements) == 0 {
+		return column
+	}
+	var b strings.Builder
+	b.WriteString("case ")
+	for _, key := range sortedReplacementKeys(replacements) {
+		b.WriteString(fmt.Sprintf("when %s = '%s' then '%s' ", column, escapeSQLString(key), escapeSQLString(replacements[key])))
+	}
+	b.WriteString("else ")
+	b.WriteString(column)
+	b.WriteString(" end")
+	return b.String()
+}
+
+func sortedReplacementKeys(replacements map[string]string) []string {
+	keys := make([]string, 0, len(replacements))
+	for key := range replacements {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) == len(keys[j]) {
+			return keys[i] < keys[j]
+		}
+		return len(keys[i]) > len(keys[j])
+	})
+	return keys
+}
+
+func isDatasetCreateSQLError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "path=/de2api/datasetTree/save") && strings.Contains(msg, "SQL ERROR:")
+}
+
+func isMissingExcelDatasourceFileError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "path=/de2api/datasource/save") &&
+		strings.Contains(msg, "/opt/dataease2.0/data/excel/") &&
+		strings.Contains(msg, "No such file or directory")
 }
 
 func escapeSQLString(s string) string {
