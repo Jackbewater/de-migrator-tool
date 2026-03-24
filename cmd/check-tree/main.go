@@ -2,71 +2,16 @@ package main
 
 import (
 	"fmt"
+	"os"
 
-	"copy-panel-tools/go-version/internal/runtime"
-	"copy-panel-tools/go-version/internal/service"
+	"copy-panel-tools/go-version/internal/cli"
 )
 
-func flatten(nodes []*service.ResourceTreeModelV2, parent string) {
-	for _, n := range nodes {
-		fmt.Printf("id=%s parent=%s leaf=%v name=%s children=%d\n", n.ID, parent, n.Leaf, n.Name, len(n.Children))
-		if len(n.Children) > 0 {
-			flatten(n.Children, n.ID)
-		}
-	}
-}
-
-func findOrgByName(nodes []*service.OrgTreeModel, name string) *service.OrgTreeModel {
-	for _, n := range nodes {
-		if n.Name == name {
-			return n
-		}
-	}
-	return nil
-}
-
 func main() {
-	cfg, err := runtime.LoadRuntimeConfig("./config.yml")
-	if err != nil {
-		panic(err)
+	cmd := cli.NewRootCmd()
+	cmd.SetArgs(append([]string{"check-tree"}, os.Args[1:]...))
+	if err := cmd.Execute(); err != nil {
+		_, _ = fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-
-	api, err := runtime.NewDataEaseClient(cfg.BaseURL, cfg.AccessKey, cfg.SecretKey)
-	if err != nil {
-		panic(err)
-	}
-
-	dept := runtime.NewDeptAdapter(api)
-	user := runtime.NewUserAdapter(api)
-	resource := runtime.NewResourceAdapter(api)
-
-	orgs, err := dept.ListOrgTree(service.OrgTreeRequest{Desc: true, Keyword: nil})
-	if err != nil {
-		panic(err)
-	}
-
-	target := findOrgByName(orgs, "测试组织")
-	if target == nil {
-		panic("target org not found")
-	}
-
-	if err := user.SwitchOrg(target.ID); err != nil {
-		panic(err)
-	}
-
-	fmt.Println("== datasource ==")
-	dsTree, err := resource.Tree(service.GetResourceTreeRequestV2{BusiFlag: "datasource"})
-	if err != nil {
-		panic(err)
-	}
-	fmt.Printf("nodes=%d\n", len(dsTree))
-	flatten(dsTree, "0")
-
-	fmt.Println("== dataset ==")
-	dsetTree, err := resource.Tree(service.GetResourceTreeRequestV2{BusiFlag: "dataset"})
-	if err != nil {
-		panic(err)
-	}
-	fmt.Printf("nodes=%d\n", len(dsetTree))
-	flatten(dsetTree, "0")
 }

@@ -4,7 +4,7 @@ access_key_v2: "iIVS5ehobR9qq28p"
 secret_key_v2: "xV5Ohu25DGhrr3FK"
 
 # 资源配置
-resource_name: "顾千茜"
+resource_name: "测试一下"
 move_resource_type: "folder"
 # resource
 busi_flag: "dashboard"
@@ -19,4 +19,3 @@ db_port: 3306
 db_name: "dataease"
 db_user: "root"
 db_password: "Password123@mysql"
-

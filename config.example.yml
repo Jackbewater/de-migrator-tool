@@ -1,0 +1,63 @@
+# DataEase API 连接配置
+# host_v2: DataEase 访问地址，支持带或不带结尾斜杠
+host_v2: "http://your-dataease-host:9080/"
+access_key_v2: "your_access_key"
+secret_key_v2: "your_secret_key"
+
+# 迁移目标配置
+# resource_name:
+# 1. 当 move_resource_type=resource 时，填写单个资源名称
+# 2. 当 move_resource_type=folder 时，填写文件夹路径或文件夹名称
+resource_name: "示例目录"
+
+# move_resource_type:
+# - resource: 迁移单个看板/数据大屏
+# - folder: 迁移整个文件夹下的资源
+move_resource_type: "folder"
+
+# busi_flag:
+# - dashboard: 数据看板
+# - dataV: 数据大屏
+busi_flag: "dashboard"
+
+# 组织映射配置
+# 支持一次定义多组迁移任务，工具会按顺序逐组执行
+move_info:
+  - source_org: "默认组织"
+    target_org: "测试组织"
+  # - source_org: "源组织A"
+  #   target_org: "目标组织A"
+  # - source_org: "源组织B/子组织"
+  #   target_org: "目标组织B/子组织"
+
+# MySQL 连接配置
+# 工具会使用数据库补齐组织归属、目录、路径、发布状态等信息
+db_host: "127.0.0.1"
+db_port: 3306
+db_name: "dataease"
+db_user: "root"
+db_password: "your_mysql_password"
+
+# ----------------------------
+# 下面是常见配置示例，可按需参考
+# ----------------------------
+
+# 示例 1：迁移单个数据看板
+# resource_name: "销售概览"
+# move_resource_type: "resource"
+# busi_flag: "dashboard"
+
+# 示例 2：迁移单个数据大屏
+# resource_name: "运营监控大屏"
+# move_resource_type: "resource"
+# busi_flag: "dataV"
+
+# 示例 3：迁移整个看板目录
+# resource_name: "经营分析"
+# move_resource_type: "folder"
+# busi_flag: "dashboard"
+
+# 示例 4：迁移整个大屏目录
+# resource_name: "驾驶舱"
+# move_resource_type: "folder"
+# busi_flag: "dataV"
